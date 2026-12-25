@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Enable/disable a Wine virtual desktop spanning all monitors for a Steam/Proton game.
+
+Usage:
+  enable-triple-wide <AppID> [WIDTHxHEIGHT]   enable (default size: current X screen size)
+  enable-triple-wide --disable <AppID>        remove the virtual desktop setting
+  enable-triple-wide --status <AppID>         show current setting
+
+The game must be fully closed (Wine rewrites user.reg on exit).
+After enabling, set the game's Steam launch option to:
+  ~/bin/span-fullscreen.py --wait "Wine Desktop" & %command%
+"""
+import os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+EXPLORER = r"[Software\\Wine\\Explorer]"
+DESKTOPS = r"[Software\\Wine\\Explorer\\Desktops]"
+
+
+def die(msg):
+    sys.exit(f"error: {msg}")
+
+
+def library_paths():
+    roots = {Path.home() / ".steam/steam", Path.home() / ".local/share/Steam"}
+    paths = set()
+    for root in roots:
+        vdf = root / "steamapps/libraryfolders.vdf"
+        if vdf.is_file():
+            for m in re.finditer(r'"path"\s+"([^"]+)"', vdf.read_text(errors="replace")):
+                paths.add(Path(m.group(1)).resolve())
+        if root.is_dir():
+            paths.add(root.resolve())
+    return sorted(paths)
+
+
+def find_prefix(appid):
+    for lib in library_paths():
+        pfx = lib / "steamapps/compatdata" / appid / "pfx"
+        if (pfx / "user.reg").is_file():
+            return pfx
+    die(f"no Proton prefix found for AppID {appid}. Run the game once with Proton first.")
+
+
+def game_running(appid):
+    """True if any process belongs to this game's Proton session."""
+    me = os.getpid()
+    marker = f"/compatdata/{appid}".encode()
+    for p in Path("/proc").iterdir():
+        if not p.name.isdigit() or int(p.name) == me:
+            continue
+        try:
+            env = (p / "environ").read_bytes()
+        except OSError:
+            continue
+        for var in env.split(b"\0"):
+            if var.startswith((b"STEAM_COMPAT_DATA_PATH=", b"WINEPREFIX=")) and marker in var:
+                return True
+    return False
+
+
+def screen_size():
+    try:
+        out = subprocess.run(["xrandr"], capture_output=True, text=True).stdout
+        m = re.search(r"current (\d+) x (\d+)", out)
+        if m:
+            return f"{m.group(1)}x{m.group(2)}"
+    except FileNotFoundError:
+        pass
+    die("could not detect screen size; pass it explicitly, e.g. 5760x1080")
+
+
+def parse_sections(text):
+    """Split a Wine .reg file into a header and a list of [header_line, body_lines]."""
+    lines = text.split("\n")
+    head, sections, cur = [], [], None
+    for line in lines:
+        if line.startswith("["):
+            cur = [line, []]
+            sections.append(cur)
+        elif cur is None:
+            head.append(line)
+        else:
+            cur[1].append(line)
+    return head, sections
+
+
+def key_of(header):
+    # "[Software\\Wine\\Explorer] 1798204470" -> "[Software\\Wine\\Explorer]"
+    return header.split("]")[0] + "]"
+
+
+def render(head, sections):
+    out = "\n".join(head)
+    for h, body in sections:
+        out += "\n" + h + ("\n" + "\n".join(body) if body else "")
+    return out
+
+
+def set_value(sections, key, name, value):
+    """Set (value=str) or remove (value=None) a string value under key."""
+    prefix = f'"{name}"='
+    for sec in sections:
+        if key_of(sec[0]) == key:
+            sec[1] = [l for l in sec[1] if not l.startswith(prefix)]
+            if value is not None:
+                # insert before trailing blank lines
+                i = len(sec[1])
+                while i > 0 and sec[1][i - 1] == "":
+                    i -= 1
+                sec[1].insert(i, f'{prefix}"{value}"')
+            return
+    if value is not None:
+        sections.append([f"{key} {int(time.time())}", [f'{prefix}"{value}"', ""]])
+
+
+def get_value(sections, key, name):
+    prefix = f'"{name}"='
+    for h, body in sections:
+        if key_of(h) == key:
+            for l in body:
+                if l.startswith(prefix):
+                    return l[len(prefix):].strip('"')
+    return None
+
+
+def main():
+    args = sys.argv[1:]
+    mode = "enable"
+    if args and args[0] in ("--disable", "--status"):
+        mode = args.pop(0)[2:]
+    if not args or args[0] in ("-h", "--help") or not args[0].isdigit():
+        print(__doc__.strip())
+        sys.exit(0 if args and args[0] in ("-h", "--help") else 1)
+    appid = args[0]
+    size = args[1] if len(args) > 1 else None
+    if size and not re.fullmatch(r"\d+x\d+", size):
+        die(f"size must look like 5760x1080, got {size!r}")
+
+    pfx = find_prefix(appid)
+    reg = pfx / "user.reg"
+    head, sections = parse_sections(reg.read_text(errors="surrogateescape"))
+
+    if mode == "status":
+        desk = get_value(sections, EXPLORER, "Desktop")
+        dims = get_value(sections, DESKTOPS, "Default")
+        state = f"enabled ({dims})" if desk == "Default" and dims else "disabled"
+        print(f"AppID {appid}: virtual desktop {state}\nprefix: {pfx}")
+        return
+
+    if game_running(appid):
+        die(f"AppID {appid} (or its Wine server) is still running. Quit the game and launcher, wait a few seconds, retry.")
+
+    backup = reg.with_name(f"user.reg.bak-triple-wide-{time.strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(reg, backup)
+
+    if mode == "enable":
+        size = size or screen_size()
+        set_value(sections, EXPLORER, "Desktop", "Default")
+        set_value(sections, DESKTOPS, "Default", size)
+    else:
+        set_value(sections, EXPLORER, "Desktop", None)
+        set_value(sections, DESKTOPS, "Default", None)
+
+    tmp = reg.with_suffix(".reg.tmp")
+    tmp.write_text(render(head, sections), errors="surrogateescape")
+    os.replace(tmp, reg)
+
+    print(f"Backup: {backup}")
+    if mode == "enable":
+        print(f"Enabled {size} Wine virtual desktop for AppID {appid}.")
+        print('Steam launch option:\n  ~/bin/span-fullscreen.py --wait "Wine Desktop" & %command%')
+        print(f"Then pick {size} (borderless/fullscreen) in the game's display settings.")
+    else:
+        print(f"Disabled virtual desktop for AppID {appid}. Remove the span-fullscreen part of the launch option.")
+
+
+if __name__ == "__main__":
+    main()
