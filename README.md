@@ -96,6 +96,10 @@ Whether you get a wider view or a stretched image depends on whether the game su
 - **The HUD or menus stretch across the side monitors.** Adjust FOV or UI scale in the game. This depends on the game.
 - **Stopping the script:** to stop a waiting `span-fullscreen.py`, use its process ID (`pgrep -af span-fullscreen`, then `kill <pid>`). Don't use `pkill -f span-fullscreen`. Steam's launch wrapper has the launch option text in its command line, so that pattern also kills the game.
 
+## Trademarks
+
+Steam and Proton are trademarks of Valve Corporation. Elite Dangerous is a trademark of Frontier Developments plc. NVIDIA and GeForce are trademarks of NVIDIA Corporation. Ubuntu is a trademark of Canonical Ltd. GNOME is a trademark of the GNOME Foundation. All other trademarks belong to their owners. This project isn't affiliated with or endorsed by any of them.
+
 ## License
 
 [MIT](LICENSE) © 2026 Dave Matta
