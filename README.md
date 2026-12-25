@@ -28,7 +28,7 @@ This software is provided as is, without warranty of any kind. It changes the Wi
 ## Install
 
 ```bash
-git clone https://github.com/<your-user>/triple-wide.git
+git clone https://github.com/dmatta22201/triple-wide.git
 cd triple-wide
 mkdir -p ~/bin
 cp span-fullscreen.py enable-triple-wide ~/bin/
